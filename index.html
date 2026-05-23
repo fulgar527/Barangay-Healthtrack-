@@ -1,0 +1,200 @@
+# Supabase Auth + Your Database Schema
+
+## How It Works
+
+Supabase Auth creates its own tables in a special `auth` schema:
+- `auth.users` ← Managed by Supabase (emails, passwords, etc.)
+- `auth.sessions` ← Active login sessions
+- `auth.refresh_tokens` ← For staying logged in
+
+Your application tables (patients, queue, services, etc.) are in the `public` schema.
+
+## Users Table Relationship
+
+### Your Original Schema Had:
+```sql
+CREATE TABLE users (
+    user_id SERIAL PRIMARY KEY,
+    username VARCHAR(50) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,  ← REMOVED (Supabase handles this)
+    role VARCHAR(20) NOT NULL,
+    ...
+);
+```
+
+### With Supabase Auth:
+
+**Option 1 (Recommended): Drop your users table entirely**
+- Supabase `auth.users` stores: email, password (hashed), user_metadata
+- Store username and role in `user_metadata` during signup
+- No separate users table needed for basic auth
+
+**Option 2: Keep users table as a profile extension**
+- Link it to Supabase auth.users via UUID
+- Use for additional profile data not in auth.users
+
+For your capstone, **Option 1 is simpler**. Here's what changes:
+
+### In schema.sql
+
+**Before:**
+```sql
+CREATE TABLE users (
+    user_id SERIAL PRIMARY KEY,
+    username VARCHAR(50) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'staff', 'resident')),
+    email VARCHAR(100),
+    full_name VARCHAR(100),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_login TIMESTAMP
+);
+```
+
+**After (for Supabase):**
+```sql
+-- No users table needed!
+-- Supabase auth.users handles authentication
+-- User metadata (username, role) stored in auth.users.user_metadata
+```
+
+### In queue table foreign keys
+
+**Before:**
+```sql
+booked_by_username VARCHAR(50) REFERENCES users(username)
+```
+
+**After:**
+```sql
+-- Option A: Just store username as text (no foreign key)
+booked_by_username VARCHAR(50)
+
+-- Option B: Reference Supabase auth.users
+booked_by_user_id UUID REFERENCES auth.users(id)
+```
+
+For your defense, use **Option A** (simpler, already in your schema).
+
+### In audit_log table
+
+**Before:**
+```sql
+performed_by VARCHAR(50) REFERENCES users(username)
+```
+
+**After:**
+```sql
+performed_by VARCHAR(50)  -- No foreign key constraint
+```
+
+## Updated schema.sql for Supabase
+
+The `database/schema.sql` in this package is ALREADY compatible with Supabase:
+- ✅ No users table (Supabase auth.users is used instead)
+- ✅ Foreign keys to username are text-only (no constraint)
+- ✅ All business logic tables intact
+
+Just run it in Supabase SQL Editor as-is!
+
+## How to Store User Info
+
+### During Signup (frontend)
+```javascript
+const { data, error } = await supabaseClient.auth.signUp({
+  email: 'user@example.com',
+  password: 'SecurePass123!',
+  options: {
+    data: {
+      username: 'jdoe',
+      role: 'staff',
+      full_name: 'John Doe'
+    }
+  }
+});
+```
+
+This stores username/role/full_name in `auth.users.user_metadata`.
+
+### Retrieving User Info (backend)
+```javascript
+// In your requireAuth middleware (already in server.js):
+const { data: { user } } = await supabase.auth.getUser(token);
+
+req.user = {
+  id: user.id,                              // UUID from Supabase
+  email: user.email,                        // Email from Supabase
+  username: user.user_metadata?.username,   // From signup
+  role: user.user_metadata?.role            // From signup
+};
+```
+
+Now `req.user.username` is available in all your routes!
+
+## Database Migration Steps
+
+If you already have data in an old `users` table:
+
+1. Export usernames and roles:
+   ```sql
+   SELECT username, role, email FROM users;
+   ```
+
+2. Create corresponding Supabase accounts manually:
+   - Supabase Dashboard → Authentication → Add User
+   - Fill in email, password, and user_metadata
+
+3. Drop old table (after migration):
+   ```sql
+   DROP TABLE users CASCADE;
+   ```
+
+For a fresh defense setup, just run `schema.sql` directly - no migration needed!
+
+## Testing Auth Flow
+
+1. **Signup**:
+   ```javascript
+   await supabaseClient.auth.signUp({
+     email: 'test@test.com',
+     password: 'TestPass123!',
+     options: { data: { username: 'testuser', role: 'staff' } }
+   });
+   ```
+
+2. **Login**:
+   ```javascript
+   const { data: { session } } = await supabaseClient.auth.signInWithPassword({
+     email: 'test@test.com',
+     password: 'TestPass123!'
+   });
+   const token = session.access_token; // Use this in API calls
+   ```
+
+3. **Make API Request**:
+   ```javascript
+   fetch('/api/patients', {
+     headers: {
+       'Authorization': `Bearer ${token}`,
+       'Content-Type': 'application/json'
+     }
+   });
+   ```
+
+4. **Backend Verifies**:
+   ```javascript
+   // In requireAuth middleware (server.js):
+   const { data: { user } } = await supabase.auth.getUser(token);
+   // If valid, user object returned
+   // If invalid/expired, error returned
+   ```
+
+## Summary
+
+✅ **Supabase auth.users** replaces your custom users table  
+✅ **No password hashing code** needed (Supabase does it)  
+✅ **No JWT generation** needed (Supabase does it)  
+✅ **Your business logic** (patients, queue, visits) stays exactly the same  
+✅ **Scalable** - Supabase handles 50K+ auth requests/month on free tier  
+
+Your database schema is already compatible - just run `schema.sql` as-is!
